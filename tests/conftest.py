@@ -30,8 +30,7 @@ def setup_test_db():
 
 @pytest.fixture()
 def client():
-    with TestClient(app) as c:
-        yield c
+    return TestClient(app)
 
 
 @pytest.fixture()
