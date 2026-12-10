@@ -1,0 +1,75 @@
+{
+  "info": {
+    "name": "AWS Video Stream API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {"key": "baseUrl", "value": "http://localhost:8000"},
+    {"key": "adminKey", "value": "dev-admin-key-change-in-production"},
+    {"key": "videoId", "value": ""}
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {"method": "GET", "url": "{{baseUrl}}/health"}
+    },
+    {
+      "name": "Request Upload URL",
+      "request": {
+        "method": "POST",
+        "header": [
+          {"key": "X-API-Key", "value": "{{adminKey}}"},
+          {"key": "Content-Type", "value": "application/json"}
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"filename\": \"demo.mp4\",\n  \"content_type\": \"video/mp4\",\n  \"file_size\": 102400,\n  \"title\": \"Demo Video\",\n  \"source_language\": \"en-US\"\n}"
+        },
+        "url": "{{baseUrl}}/api/videos/upload-url"
+      }
+    },
+    {
+      "name": "Confirm Upload",
+      "request": {
+        "method": "POST",
+        "header": [
+          {"key": "X-API-Key", "value": "{{adminKey}}"},
+          {"key": "Content-Type", "value": "application/json"}
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"video_id\": \"{{videoId}}\",\n  \"duration\": 10.0,\n  \"source_width\": 1280,\n  \"source_height\": 720\n}"
+        },
+        "url": "{{baseUrl}}/api/videos/confirm-upload"
+      }
+    },
+    {
+      "name": "List Videos",
+      "request": {"method": "GET", "url": "{{baseUrl}}/api/videos"}
+    },
+    {
+      "name": "Get Video Status",
+      "request": {"method": "GET", "url": "{{baseUrl}}/api/videos/{{videoId}}/status"}
+    },
+    {
+      "name": "Authorize Playback",
+      "request": {"method": "GET", "url": "{{baseUrl}}/api/videos/{{videoId}}/play"}
+    },
+    {
+      "name": "Retry Failed Video",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "X-API-Key", "value": "{{adminKey}}"}],
+        "url": "{{baseUrl}}/api/videos/{{videoId}}/retry"
+      }
+    },
+    {
+      "name": "Get Video Analytics",
+      "request": {
+        "method": "GET",
+        "header": [{"key": "X-API-Key", "value": "{{adminKey}}"}],
+        "url": "{{baseUrl}}/api/videos/{{videoId}}/analytics"
+      }
+    }
+  ]
+}

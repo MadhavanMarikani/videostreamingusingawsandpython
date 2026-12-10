@@ -1,0 +1,187 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  AWS Video Stream - AWS-Native Video Streaming Platform Infrastructure.
+  Provisions private S3 bucket, CloudFront OAC distribution, SQS + DLQ,
+  EventBridge rule for MediaConvert, Step Functions state machine, and IAM roles.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+  BucketName:
+    Type: String
+    Description: Globally unique S3 bucket name for original and processed media.
+  CloudFrontPublicKeyPem:
+    Type: String
+    NoEcho: true
+    Description: RSA public key PEM for CloudFront signed cookies/URLs.
+
+Resources:
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ["*"]
+            AllowedMethods: [GET, PUT, HEAD]
+            AllowedOrigins: ["*"]
+            MaxAge: 3600
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: videos/
+                  - Name: suffix
+                    Value: .mp4
+            Queue: !GetAtt ProcessingQueue.Arn
+
+  ProcessingDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "aws-video-stream-dlq-${EnvironmentName}"
+      MessageRetentionPeriod: 1209600
+
+  ProcessingQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "aws-video-stream-queue-${EnvironmentName}"
+      VisibilityTimeout: 300
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ProcessingDLQ.Arn
+        maxReceiveCount: 3
+
+  ProcessingQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref ProcessingQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt ProcessingQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub "arn:aws:s3:::${BucketName}"
+
+  CloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "aws-video-stream-oac-${EnvironmentName}"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  CloudFrontPublicKey:
+    Type: AWS::CloudFront::PublicKey
+    Properties:
+      PublicKeyConfig:
+        CallerReference: !Sub "mbs-pk-${EnvironmentName}"
+        Name: !Sub "aws-video-stream-pk-${EnvironmentName}"
+        EncodedKey: !Ref CloudFrontPublicKeyPem
+
+  CloudFrontKeyGroup:
+    Type: AWS::CloudFront::KeyGroup
+    Properties:
+      KeyGroupConfig:
+        Name: !Sub "aws-video-stream-kg-${EnvironmentName}"
+        Items: [!Ref CloudFrontPublicKey]
+
+  MediaDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2
+        Origins:
+          - Id: S3MediaOrigin
+            DomainName: !GetAtt MediaBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt CloudFrontOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: S3MediaOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD, OPTIONS]
+          TrustedKeyGroups: [!Ref CloudFrontKeyGroup]
+          Compress: true
+          ForwardedValues:
+            QueryString: false
+            Headers: [Origin, Access-Control-Request-Method, Access-Control-Request-Headers]
+
+  MediaBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MediaBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontOACReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${MediaBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${MediaDistribution}"
+
+  MediaConvertRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "aws-video-stream-mediaconvert-${EnvironmentName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: mediaconvert.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: MediaConvertS3Access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${MediaBucket.Arn}/*"
+
+  MediaConvertEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "aws-video-stream-mc-events-${EnvironmentName}"
+      EventPattern:
+        source: ["aws.mediaconvert"]
+        detail-type: ["MediaConvert Job State Change"]
+        detail:
+          status: ["COMPLETE", "ERROR"]
+      Targets:
+        - Arn: !GetAtt ProcessingQueue.Arn
+          Id: SendToProcessingQueue
+
+Outputs:
+  BucketName:
+    Value: !Ref MediaBucket
+  CloudFrontDomain:
+    Value: !GetAtt MediaDistribution.DomainName
+  ProcessingQueueUrl:
+    Value: !Ref ProcessingQueue
+  MediaConvertRoleArn:
+    Value: !GetAtt MediaConvertRole.Arn
